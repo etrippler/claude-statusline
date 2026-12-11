@@ -9,16 +9,28 @@ const MIN_AREAS = 3
 // Change the tag when Area's fields change: it declines what an earlier version stored.
 const areas = atom({ plugin: 'session-helper', key: 'areas' } as const, [], { shape: 'areas-3' })
 
-const CLASSIFY = `Group the user's recent Claude Code sessions into their bodies of work: sustained efforts with a shared goal
-that they come back to across sessions (a customer engagement, a product feature, a prototype, an internal tool, an
-on-call rotation). Group by the effort, not the kind of activity: a Slack reply about an engagement belongs to that
-engagement, and a Slack or Granola pass about a feature belongs to that feature. Use 4 to 8 bodies of work and put
-sessions that fit none in "Misc". Misc is for small one-offs: a session with hours of active time is a sustained
-effort even when it is the only one of its kind, so give it its own body of work. Where a previous name still fits,
-keep it, so names stay stable between runs; drop a previous name that no longer fits. Name each the way the user
-would say it, in a few words. "status" is one line: what the effort is and where it stands, from its latest sessions.
+const CLASSIFY = `Group the user's recent Claude Code sessions into their bodies of work. A body of work is a subject: a thing being
+built, fixed, migrated, shipped or decided (a product feature, a customer engagement, a prototype, an internal tool,
+an on-call rotation) that the user comes back to across sessions.
 
-Each session line: id | last active | cwd | active hours | characters the user typed | title | the user's first messages.
+Group by subject, never by activity. Reviewing PRs, addressing review comments, merging a stack, debugging,
+benchmarking, reading Slack or Granola, and writing docs are activities; a session doing any of them belongs with
+whatever the PR, thread or bug is about. Find a session's subject in its reference titles first, then its title and
+asks. A shared repo or cwd is not evidence that two sessions belong together.
+
+Test every group before you answer: its name should be a noun the user would say about the work ("Terrain view",
+"MiniJinja renderer", "JCI migration"), not an activity ("PR stack reviews", "Slack thread investigations",
+"Security and product reviews"). If the only thing a group's sessions share is what the user was doing, split it
+and give each session to the subject it serves. If a session's subject still isn't clear, put it in "Misc".
+
+Narrow means one subject, not one session: the PRs of one stack, a feature and its review feedback, or a rollout and
+its investigation are one body of work. Use as many as the subjects need, up to 10, with small one-offs in "Misc". A session with hours of active time is a sustained effort even when it is the only one of its kind, so
+give it its own body of work. Where a previous name still fits, keep it, so names stay stable between runs; drop a
+previous name that no longer fits. "status" is one line: what the effort is and where it stands, from its latest
+sessions.
+
+Each session line: id | last active | cwd | active hours | characters the user typed | title | most-used reference
+titles (PRs, tickets, threads, pages) | the user's first two asks and last ask.
 
 Reply with JSON only: {"areas":[{"name":"...","status":"...","sessions":["<8-char id>", ...]}]}`
 

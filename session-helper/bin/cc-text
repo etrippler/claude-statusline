@@ -495,21 +495,55 @@ def cmd_link(child, parent):
     write_index()
 
 
+# Asks that say nothing about the work: slash commands, interrupts and short acks like "keep going".
+NOISE = re.compile(r'/\S+(\s+\S+)?|\[Request interrupted[^\]]*\]|.{0,24}')
+ASK_CHARS = 300
+
+
+def asks(session_id):
+    """Each ask whole (its timestamped line plus the untimestamped lines after it), tags dropped, noise skipped."""
+    out, cur = [], None
+    with open(os.path.join(SESSIONS, session_id + '.txt')) as f:
+        for line in f:
+            if re.match(r'you: \[\d\d-\d\d \d\d:\d\d\] ', line):
+                out.append(cur)
+                cur = [line[19:]]
+            elif line.startswith('you: ') and cur is not None:
+                cur.append(line[5:])
+            else:
+                out.append(cur)
+                cur = None
+    out.append(cur)
+    texts = (one_line(re.sub(r'</?[\w-]+(\s[^>]*)?>', ' ', ' '.join(parts)), 10_000) for parts in out if parts)
+    return [t for t in texts if not NOISE.fullmatch(t)]
+
+
+def top_titles(session_id, n=3):
+    """The most-used titled references other than files: PR, ticket, thread and page titles name the subject."""
+    counts = {}
+    try:
+        with open(os.path.join(SESSIONS, session_id + '.refs.tsv')) as f:
+            for row in (r.rstrip('\n').split('\t') for r in f):
+                if len(row) == 6 and row[3] != 'file' and row[5]:
+                    counts[row[5]] = counts.get(row[5], 0) + 1
+    except OSError:
+        pass
+    return [t for t, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:n]]
+
+
 def cmd_areas_input():
     since = (datetime.now() - timedelta(days=WINDOW_DAYS)).strftime('%Y-%m-%d')
     for m in sorted(recent_interactive(), key=lambda m: m.get('last') or '', reverse=True):
         hours = sum(v[1] for d, v in m.get('days', {}).items() if d >= since) / 60
         if m.get('you_chars', 0) < 200:
             continue
-        firsts = []
-        with open(os.path.join(SESSIONS, m['id'] + '.txt')) as f:
-            for line in f:
-                if re.match(r'you: \[\d\d-\d\d \d\d:\d\d\] ', line):
-                    firsts.append(one_line(line[19:], 220))
-                    if len(firsts) == 3:
-                        break
+        said = asks(m['id'])
+        # The first two show where it started, the last where it ended up.
+        picked = said[:2] + said[-1:] if len(said) > 2 else said
+        refs = '; '.join(one_line(t, 80) for t in top_titles(m['id'])) or '-'
         print(f"{m['id'][:8]} | {(m.get('last') or '')[:10]} | {os.path.basename(m.get('cwd', ''))} | "
-              f"{hours:.1f}h active | {m.get('you_chars', 0)} chars | {one_line(title(m), 70)} | {' / '.join(firsts)}")
+              f"{hours:.1f}h active | {m.get('you_chars', 0)} chars | {one_line(title(m), 70)} | {refs} | "
+              f"{' / '.join(one_line(a, ASK_CHARS) for a in picked)}")
 
 
 def cmd_areas():
