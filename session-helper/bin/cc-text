@@ -501,21 +501,45 @@ ASK_CHARS = 300
 
 
 def asks(session_id):
-    """Each ask whole (its timestamped line plus the untimestamped lines after it), tags dropped, noise skipped."""
-    out, cur = [], None
+    """Each ask whole (its timestamped line plus the untimestamped lines after it), tags dropped, noise skipped; one
+    list per compaction segment."""
+    segments, cur = [[]], None
+
+    def close():
+        if cur:
+            text = one_line(re.sub(r'</?[\w-]+(\s[^>]*)?>', ' ', ' '.join(cur)), 10_000)
+            if not NOISE.fullmatch(text):
+                segments[-1].append(text)
+
     with open(os.path.join(SESSIONS, session_id + '.txt')) as f:
         for line in f:
             if re.match(r'you: \[\d\d-\d\d \d\d:\d\d\] ', line):
-                out.append(cur)
+                close()
                 cur = [line[19:]]
             elif line.startswith('you: ') and cur is not None:
                 cur.append(line[5:])
             else:
-                out.append(cur)
+                close()
                 cur = None
-    out.append(cur)
-    texts = (one_line(re.sub(r'</?[\w-]+(\s[^>]*)?>', ' ', ' '.join(parts)), 10_000) for parts in out if parts)
-    return [t for t in texts if not NOISE.fullmatch(t)]
+                if line.startswith('--- compacted'):
+                    segments.append([])
+    close()
+    return segments
+
+
+def pick_asks(segments, cap=5):
+    """Where the session started and where it went: the first two asks and the last, plus the first ask after each
+    compaction, thinned evenly when there are more than cap."""
+    flat = [a for seg in segments for a in seg]
+    if not flat:
+        return []
+    turns = [seg[0] for seg in segments[1:] if seg]
+    middle = [a for a in flat[1:2] + turns if a not in (flat[0], flat[-1])]
+    middle = list(dict.fromkeys(middle))
+    room = cap - (2 if len(flat) > 1 else 1)
+    if len(middle) > room:
+        middle = [middle[round(i * (len(middle) - 1) / max(room - 1, 1))] for i in range(room)]
+    return list(dict.fromkeys([flat[0]] + middle + flat[-1:]))
 
 
 def top_titles(session_id, n=3):
@@ -534,16 +558,17 @@ def top_titles(session_id, n=3):
 def cmd_areas_input():
     since = (datetime.now() - timedelta(days=WINDOW_DAYS)).strftime('%Y-%m-%d')
     for m in sorted(recent_interactive(), key=lambda m: m.get('last') or '', reverse=True):
-        hours = sum(v[1] for d, v in m.get('days', {}).items() if d >= since) / 60
         if m.get('you_chars', 0) < 200:
             continue
-        said = asks(m['id'])
-        # The first two show where it started, the last where it ended up.
-        picked = said[:2] + said[-1:] if len(said) > 2 else said
+        recent = [v for d, v in m.get('days', {}).items() if d >= since]
+        hours = sum(v[1] for v in recent) / 60
+        tokens = sum(v[2] for v in recent)
+        segments = asks(m['id'])
+        size = (f"{hours:.1f}h active, {sum(map(len, segments))} asks, {m.get('compactions', 0)} compactions, "
+                f"{tokens / 1000:.0f}k output tokens")
         refs = '; '.join(one_line(t, 80) for t in top_titles(m['id'])) or '-'
-        print(f"{m['id'][:8]} | {(m.get('last') or '')[:10]} | {os.path.basename(m.get('cwd', ''))} | "
-              f"{hours:.1f}h active | {m.get('you_chars', 0)} chars | {one_line(title(m), 70)} | {refs} | "
-              f"{' / '.join(one_line(a, ASK_CHARS) for a in picked)}")
+        print(f"{m['id'][:8]} | {(m.get('last') or '')[:10]} | {os.path.basename(m.get('cwd', ''))} | {size} | "
+              f"{one_line(title(m), 70)} | {refs} | {' / '.join(one_line(a, ASK_CHARS) for a in pick_asks(segments))}")
 
 
 def cmd_areas():

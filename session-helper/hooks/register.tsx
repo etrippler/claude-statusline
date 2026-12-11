@@ -9,30 +9,37 @@ const MIN_AREAS = 3
 // Change the tag when Area's fields change: it declines what an earlier version stored.
 const areas = atom({ plugin: 'session-helper', key: 'areas' } as const, [], { shape: 'areas-3' })
 
-const CLASSIFY = `Group the user's recent Claude Code sessions into their bodies of work. A body of work is a subject: a thing being
-built, fixed, migrated, shipped or decided (a product feature, a customer engagement, a prototype, an internal tool,
-an on-call rotation) that the user comes back to across sessions.
+const CLASSIFY = `Group the user's recent Claude Code sessions into their bodies of work. A body of work is an effort the user comes
+back to across sessions, named the way they would name it in a standup: a product area, a customer engagement, a
+prototype, an internal tool, an on-call rotation.
+
+Group at the level of the effort, not its parts. One effort often spans several PR stacks, sub-features and changes
+of approach: tuning the old git core and then rewriting it is one body of work ("git core"), and a new renderer
+plus a view built on it is one ("graph renderer"). Don't split an effort by PR, phase or sub-feature.
 
 Group by subject, never by activity. Reviewing PRs, addressing review comments, merging a stack, debugging,
 benchmarking, reading Slack or Granola, and writing docs are activities; a session doing any of them belongs with
-whatever the PR, thread or bug is about. Find a session's subject in its reference titles first, then its title and
-asks. A shared repo or cwd is not evidence that two sessions belong together.
+the effort the PR, thread or bug is about. A shared repo or cwd is not evidence that two sessions belong together.
+Test every group before you answer: if the only thing its sessions share is what the user was doing ("PR stack
+reviews", "Slack thread investigations", "Security and product reviews"), split it and give each session to the
+effort it serves. Unrelated one-offs go to "Misc", however many there are; don't collect them into a group named
+for how they arrived ("Slack asks", "customer questions"). If a session's subject still isn't clear, put it in "Misc".
 
-Test every group before you answer: its name should be a noun the user would say about the work ("Terrain view",
-"MiniJinja renderer", "JCI migration"), not an activity ("PR stack reviews", "Slack thread investigations",
-"Security and product reviews"). If the only thing a group's sessions share is what the user was doing, split it
-and give each session to the subject it serves. If a session's subject still isn't clear, put it in "Misc".
+Read a session's subject from its asks and reference titles. Its title was set in its first minutes and goes stale
+as a long session moves on, so treat it as a hint about the start only.
 
-Narrow means one subject, not one session: the PRs of one stack, a feature and its review feedback, or a rollout and
-its investigation are one body of work. Use as many as the subjects need, up to 10, with small one-offs in "Misc". A session with hours of active time is a sustained effort even when it is the only one of its kind, so
-give it its own body of work. Where a previous name still fits, keep it, so names stay stable between runs; drop a
-previous name that no longer fits. "status" is one line: what the effort is and where it stands, from its latest
-sessions.
+Sessions differ hugely in size, so weigh them by it: one with many compactions and hours of active time is a
+sustained effort and anchors a body of work even when it is the only one of its kind; one with a couple of asks
+joins the effort it serves or goes to "Misc". Most users have 4 to 8 bodies of work at a time; never more than 10.
+Where a previous name still fits, keep it, so names stay stable between runs; drop a previous name that no longer
+fits, including one that names only part of an effort. "status" is one line: what the effort is and where it
+stands, from its latest sessions.
 
-Each session line: id | last active | cwd | active hours | characters the user typed | title | most-used reference
-titles (PRs, tickets, threads, pages) | the user's first two asks and last ask.
+Each session line: key (S1, S2, …) | last active | cwd | size (active hours, asks, compactions, Claude's output tokens) | title |
+most-used reference titles (PRs, tickets, threads, pages) | asks: the first, the first after each compaction, and
+the last.
 
-Reply with JSON only: {"areas":[{"name":"...","status":"...","sessions":["<8-char id>", ...]}]}`
+Reply with JSON only: {"areas":[{"name":"...","status":"...","sessions":["S1", ...]}]}`
 
 // The desktop app and the VS Code extension drive the engine over the SDK, so it reports them as not interactive, but a
 // person is typing in them. Only these entrypoints; -p and SDK scripts stay headless (cc-text's is_headless agrees).
@@ -105,19 +112,34 @@ async function classify($: EngineInterface) {
       .join('\n')
     const { exitCode, stdout } = await ccText($, ['areas-input'])
     if (exitCode !== 0 || !stdout.trim()) return
+    // The model miscopies hex ids (extra or swapped characters), so it sees S1, S2, … and they are mapped back here.
+    const rows = stdout.trim().split('\n')
+    const ids = rows.map(row => row.slice(0, 8))
+    const lines = rows.map((row, i) => `S${i + 1}${row.slice(8)}`).join('\n')
     const reply = await $.model.complete({
       model: 'sonnet',
       system: CLASSIFY,
       // The session lines read like a conversation, so they are fenced as data and the ask comes after them.
-      prompt: `<previous_bodies_of_work>\n${names || '(none yet)'}\n</previous_bodies_of_work>\n\n<sessions>\n${stdout}</sessions>\n\nGroup the sessions above into bodies of work as instructed. Reply with the JSON object only.`,
+      prompt: `<previous_bodies_of_work>\n${names || '(none yet)'}\n</previous_bodies_of_work>\n\n<sessions>\n${lines}\n</sessions>\n\nGroup the sessions above into bodies of work as instructed. Reply with the JSON object only.`,
       maxTokens: 4000,
       timeoutMs: 120_000,
     })
     if (!reply.isAnswered) return
     const json = reply.text.slice(reply.text.indexOf('{'), reply.text.lastIndexOf('}') + 1)
-    const parsed = JSON.parse(json) as { areas?: unknown[] }
+    const parsed = JSON.parse(json) as { areas?: { name: string; status?: string; sessions?: string[] }[] }
     if (!Array.isArray(parsed.areas) || parsed.areas.length === 0) return
-    await $.fs.write(`${views}/areas.json`, JSON.stringify(parsed, null, 2))
+    // A key that names no session is dropped; a session listed twice stays in the first area that claims it.
+    const seen = new Set<string>()
+    const mapped = parsed.areas.map(area => ({
+      ...area,
+      sessions: (area.sessions ?? []).flatMap(key => {
+        const id = /^S(\d+)$/.exec(key) ? ids[Number(key.slice(1)) - 1] : undefined
+        if (!id || seen.has(id)) return []
+        seen.add(id)
+        return [id]
+      }),
+    }))
+    await $.fs.write(`${views}/areas.json`, JSON.stringify({ areas: mapped }, null, 2))
   } catch (error) {
     $.ui.log(`areas classification failed: ${String(error)}`, { to: 'debug' })
   } finally {
